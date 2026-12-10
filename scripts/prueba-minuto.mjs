@@ -122,4 +122,27 @@ const d = declaracionDe('plataformas', 'https://networkalert.dev/', '2026-12-09T
 assert.deepEqual([d.fuente_tipo, d.via, d.reloj_fuente_ms, d.url_comprobacion, d.toma_url], ['calendario', 'consulta', 10_000, 'https://networkalert.dev/api/v1/dpm/comprobacion/plataformas-estado', 'https://networkalert.dev/api/v1/platforms']);
 for (const f of Object.values(FICHAS)) assert.ok(f.nombre.length <= 200 && f.fuente.length <= 200 && /^[a-z0-9-]+$/.test(f.dato));
 console.log('  ✓ el resumen por minuto y la declaración salen como los pide el pulso');
+
+// 9. El rearmado parcial: una fuente que esta corrida no lee se conserva exactamente como estaba, sin marcarla como no
+//    actualizada (nadie intentó leerla). Aquí no se lee ninguna, así que no hay red: todo debe quedar igual.
+const { armar } = await import('../ingest/armar.mjs');
+const alerta = (id, source, extra = {}) => ({ id, source, category: 'platform', severity: 'medium', title: `t ${id}`, url: 'https://ejemplo.example/x', published: '2026-12-09T10:00:00.000Z', first_seen: '2026-12-09T10:01:00.000Z', countries: [], tags: [], status: 'active', ...extra });
+const previa = {
+  version: 1, generated_at: '2026-12-09T10:10:00.000Z', context: { infocon: 'green' }, reach_cache: { npm: 1 },
+  alerts: [alerta('a1', 'ioda', { category: 'connectivity', countries: ['MX'] }), alerta('a2', 'status-github'), alerta('a3', 'cisa-kev', { category: 'vulnerability' })],
+  platforms: [{ id: 'github', name: 'GitHub', group: 'desarrollo', url: 'https://www.githubstatus.com', counts_for_level: true, indicator: 'minor', description: 'x', incidents: 1 }],
+  mexico: { checked_at: '2026-12-09T10:09:00.000Z', states: [{ code: '1', name: 'Uno', level: 'normal' }], providers: [] },
+  sources: [{ id: 'ioda', ok: true, fetched_at: '2026-12-09T10:09:30.000Z', items: 1 }, { id: 'ioda-mexico', ok: true, fetched_at: '2026-12-09T10:09:31.000Z', items: 0 }, { id: 'status-github', ok: true, fetched_at: '2026-12-09T10:09:32.000Z', items: 1 }, { id: 'first-epss', ok: true, fetched_at: '2026-12-09T10:09:33.000Z', items: 4 }, { id: 'ecosystems', ok: true, fetched_at: '2026-12-09T10:09:34.000Z', items: 2 }],
+};
+const igual = await armar(previa, { solo: () => false });
+assert.deepEqual(igual.alerts.map((a) => a.id).sort(), ['a1', 'a2', 'a3']);
+assert.ok(igual.alerts.every((a) => !a.stale && a.first_seen === '2026-12-09T10:01:00.000Z'), 'ninguna alerta conservada queda como no actualizada');
+assert.deepEqual(igual.mexico, previa.mexico, 'México queda como estaba, sin marca de no actualizado');
+assert.deepEqual(igual.platforms, previa.platforms);
+assert.equal(igual.context.infocon, 'green');
+const fuente = (id) => igual.sources.find((f) => f.id === id);
+assert.deepEqual([fuente('ioda').fetched_at, fuente('ioda').ok, fuente('first-epss').fetched_at, fuente('ecosystems').items], ['2026-12-09T10:09:30.000Z', true, '2026-12-09T10:09:33.000Z', 2], 'cada fuente conserva su propia hora de lectura');
+assert.equal(fuente('status-openai').ok, null, 'una fuente que nunca se ha leído se dice así, no como caída');
+assert.notEqual(igual.generated_at, previa.generated_at);
+console.log('  ✓ el rearmado parcial conserva tal cual las fuentes que no lee (México incluido), cada una con su hora');
 console.log('\nlectura por minuto: bien');

@@ -62,8 +62,6 @@ interface Env {
   DB?: D1Database;
   EMAIL?: Correo;
   ORIGEN?: string;
-  // Cortes verificados de Cloudflare Radar (opcional; el mismo permiso gratuito que usa el recolector en GitHub).
-  CF_RADAR_TOKEN?: string;
   // Protocolo DPM: dirección del pulso (variable) y llave de reporte del sistema (`wrangler secret put DPM_LLAVE`).
   DPM_PULSO?: string;
   DPM_LLAVE?: string;
@@ -86,7 +84,7 @@ const NOTAS = [
 ];
 
 type Alerta = { id: string; source: string; category: string; severity: string; title: string; title_es?: string; summary?: string; summary_es?: string; action?: string; escalated_at?: string; url: string; page?: string; published: string; updated?: string; first_seen: string; status: string; countries: string[]; tags: string[]; stale?: boolean; extra?: Record<string, unknown> };
-type Snapshot = { version: number; generated_at: string; status: { level: string; points: number; summary?: string; reasons?: string[]; factors: Record<string, number> }; counts: Record<string, unknown>; context: Record<string, unknown>; platforms: unknown[]; countries: Record<string, { alerts: number; severity: string }>; mexico?: Mexico | null; alerts: Alerta[]; sources: { id: string; name: string; url: string; license: string; ok: boolean | null }[]; about: Record<string, string> };
+type Snapshot = { version: number; generated_at: string; /** Cuándo leyó TODAS las fuentes el recolector completo (el Worker, entre una y otra, solo rearma lo que vigila por minuto). */ collected_at?: string; status: { level: string; points: number; summary?: string; reasons?: string[]; factors: Record<string, number> }; counts: Record<string, unknown>; context: Record<string, unknown>; platforms: unknown[]; countries: Record<string, { alerts: number; severity: string }>; mexico?: Mexico | null; alerts: Alerta[]; sources: { id: string; name: string; url: string; license: string; ok: boolean | null }[]; about: Record<string, string> };
 
 // Copia en memoria del aislado: evita una lectura a KV por petición.
 let memo: { t: number; texto: string; datos: Snapshot } | null = null;
@@ -197,6 +195,7 @@ async function ingest(request: Request, env: Env, ctx: ExecutionContext): Promis
   try { s = JSON.parse(texto) as Snapshot; } catch { return fallo(400, 'JSON inválido.'); }
   if (s?.version !== 1 || !Array.isArray(s.alerts) || !Array.isArray(s.sources) || !s.status?.level || Number.isNaN(Date.parse(s.generated_at))) return fallo(422, 'La instantánea no cumple el esquema v1.');
   if (s.alerts.some((a) => !a.id || !a.title || !/^https:\/\//.test(a.url))) return fallo(422, 'Hay alertas sin fuente enlazada.');
+  s.collected_at = s.generated_at;
   await recibir(s, env, ctx);
   return json({ ok: true, alerts: s.alerts.length, generated_at: s.generated_at }, 'no-store');
 }
@@ -347,16 +346,16 @@ async function revisa(request: Request, env: Env, ctx: ExecutionContext, url: UR
 // Reloj del recolector. El cron de GitHub Actions puede atrasarse horas o no arrancar; este reloj de Cloudflare
 // corre cada 5 minutos y, si el dato tiene 9 minutos o más, pide a GitHub que ejecute el recolector.
 const REPO = 'DabtcAvila/networkalert';
-// Desde que el Worker rearma la instantánea él mismo (lectura por minuto), el recolector de GitHub es el respaldo:
-// se le llama solo si el dato lleva este tiempo sin renovarse.
-const RESPALDO_MS = 14 * 60_000;
-// Aunque ninguna fuente rápida avise de un cambio, la instantánea se rearma a los nueve minutos (las fuentes lentas).
-const REARMAR_MS = 9 * 60_000, MEDIO_MINUTO = 30_000;
+// El recolector completo (GitHub) sigue leyendo TODAS las fuentes cada diez minutos, como siempre: hay fuentes que
+// desde la red de Cloudflare no se pueden leer (IODA y SANS rechazan al Worker). Entre una corrida y otra, el Worker
+// rearma solo lo que él vigila por minuto, y solo cuando cambió; lo demás lo conserva tal cual.
+const COMPLETA_MS = 9 * 60_000, MEDIO_MINUTO = 30_000;
 const ESENCIALES = ['github-advisories', 'cisa-kev'];
+const DEL_MINUTO = new Set<string>([...PLATAFORMAS.map((p) => `status-${p.id}`), ...ESENCIALES]);
 
 /**
  * Una pasada de la lectura por minuto (worker/minuto.ts): pregunta a las fuentes rápidas si cambiaron, anota la lectura
- * para el Protocolo DPM y, si algo cambió o la instantánea ya tiene nueve minutos, la rearma aquí mismo.
+ * para el Protocolo DPM y, si algo cambió, rearma aquí mismo la parte de la instantánea que viene de esas fuentes.
  */
 async function unaPasada(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<{ cambio: boolean; rearmada: boolean; datos: unknown; fallas: string[] }> {
   if (!env.DB) return { cambio: false, rearmada: false, datos: null, fallas: ['sin base de datos'] };
@@ -367,14 +366,15 @@ async function unaPasada(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }
   if (p.memoriaCambio) await db.prepare('INSERT INTO minuto_memoria (id, json, guardada_en) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET json = excluded.json, guardada_en = excluded.guardada_en').bind(JSON.stringify(p.memoria), p.instante).run();
   await anotar(db, (Object.keys(p.datos) as Dato[]).filter((d) => p.datos[d].ok).map((d) => ({ dato: d, instante: p.instante, nuevos: p.datos[d].nuevos })));
   const texto = await env.NA_KV.get(CLAVE), previa = texto ? (JSON.parse(texto) as Snapshot) : null;
-  const edad = previa ? Date.now() - Date.parse(previa.generated_at) : Infinity;
   let rearmada = false;
-  if (p.cambio || edad >= REARMAR_MS) {
-    configurar({ GITHUB_TOKEN: llave, CF_RADAR_TOKEN: env.CF_RADAR_TOKEN });
-    const s = (await armar(previa)) as unknown as Snapshot;
+  // Sin una instantánea completa de base no hay nada que rearmar: se espera al recolector.
+  if (p.cambio && previa) {
+    configurar({ GITHUB_TOKEN: llave });
+    const s = (await armar(previa, { solo: (f) => DEL_MINUTO.has(f.id) })) as unknown as Snapshot;
+    s.collected_at = previa.collected_at ?? previa.generated_at;
     // Frenos: con más de la mitad de las fuentes caídas no se pisa lo publicado; y si desde aquí no se pudo leer una
     // de las dos fuentes de fallas (GitHub rechaza consultas sin llave desde la red de Cloudflare), tampoco: se deja al
-    // recolector de respaldo, que sí puede, en vez de publicar esas alertas como viejas una y otra vez.
+    // recolector completo, que sí puede, en vez de publicar esas alertas como no actualizadas.
     const sinLoEsencial = s.sources.some((f) => ESENCIALES.includes(f.id) && f.ok === false);
     if (!demasiadasCaidas(s as never) && !sinLoEsencial) { await recibir(s, env, ctx); rearmada = true; }
   }
@@ -394,9 +394,11 @@ async function porMinuto(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }
 }
 async function reloj(env: Env): Promise<void> {
   const texto = await env.NA_KV.get(CLAVE);
-  const edad = texto ? Date.now() - Date.parse((JSON.parse(texto) as Snapshot).generated_at) : Infinity;
+  const previa = texto ? (JSON.parse(texto) as Snapshot) : null;
+  // La edad que cuenta es la de la última lectura COMPLETA: el Worker puede haber rearmado después lo suyo.
+  const edad = previa ? Date.now() - Date.parse(previa.collected_at ?? previa.generated_at) : Infinity;
   await anota(env, { revisiones: 1, atrasadas: edad > 30 * 60_000 ? 1 : 0 });
-  if (!env.GH_DISPATCH_TOKEN || edad < RESPALDO_MS) return;
+  if (!env.GH_DISPATCH_TOKEN || edad < COMPLETA_MS) return;
   const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/recolector.yml/dispatches`, {
     method: 'POST', signal: AbortSignal.timeout(15_000), body: JSON.stringify({ ref: 'main' }),
     headers: { Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'networkalert-reloj', 'Content-Type': 'application/json' },

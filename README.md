@@ -15,8 +15,8 @@ Network Alert is a free, public feed of the Internet risks that can take a websi
 
 | Pieza | Dónde | Qué hace |
 |---|---|---|
-| Recolector | `ingest/armar.mjs`, `ingest/fuentes.mjs`, `ingest/run.mjs` | Lee las fuentes, normaliza y arma la instantánea. Sin dependencias. Lo corre el propio Worker cuando una fuente cambia (y al menos cada 9 minutos); `run.mjs` es la línea de comandos y el respaldo en GitHub Actions. |
-| Lectura por minuto | `worker/minuto.ts` | Dos veces por minuto pregunta a las fuentes que publican seguido (páginas de estado, avisos de GitHub, catálogo de CISA) si cambiaron, con su etiqueta: casi siempre la respuesta es «sin cambios» y no pesa nada. Solo si algo cambió se rearma la instantánea. |
+| Recolector | `ingest/armar.mjs`, `ingest/fuentes.mjs`, `ingest/run.mjs` | Lee las fuentes, normaliza y arma la instantánea. Sin dependencias. El recolector completo corre en GitHub Actions cada diez minutos (`run.mjs`); entre una corrida y otra, el Worker rearma solo la parte que vigila por minuto, cuando cambia. |
+| Lectura por minuto | `worker/minuto.ts` | Dos veces por minuto pregunta a las fuentes que publican seguido (páginas de estado, avisos de GitHub, catálogo de CISA) si cambiaron, con su etiqueta: casi siempre la respuesta es «sin cambios» y no pesa nada. Solo si algo cambió se rearma esa parte de la instantánea; las demás fuentes se conservan tal cual (IODA y SANS rechazan las lecturas desde la red de Cloudflare: las lee el recolector completo). |
 | Protocolo DPM | `worker/dpm.ts` | Reporta cada minuto, a un tercero, cada cuánto se leyeron de verdad las fuentes ([Protocolo DPM](https://datosmexico.org/dpm)): la frescura la mide el pulso, no la afirma el sitio. Sin el secreto `DPM_LLAVE` no reporta nada. |
 | Worker | `worker/index.ts` | API `/api/v1/*`, RSS, JSON Feed, insignia y recepción de la instantánea (KV). |
 | México | `ingest/fuentes.mjs` (`iodaMexico`), `/mexico` | Señales de corte por proveedor de Internet y por estado (IODA), con las alertas que tocan al país. |
