@@ -1,6 +1,6 @@
 # Network Alert
 
-[networkalert.dev](https://networkalert.dev): recurso público y gratuito que compila, cada 10 minutos, los riesgos de Internet que pueden afectar a quien mantiene sitios y apps. Vulnerabilidades explotadas, caídas de plataformas y cortes de Internet por país, cada uno con su fuente enlazada.
+[networkalert.dev](https://networkalert.dev): recurso público y gratuito que compila los riesgos de Internet (el estado de las plataformas y los avisos de seguridad se revisan cada minuto; lo demás, cada 10) que pueden afectar a quien mantiene sitios y apps. Vulnerabilidades explotadas, caídas de plataformas y cortes de Internet por país, cada uno con su fuente enlazada.
 
 ## In English
 
@@ -15,7 +15,9 @@ Network Alert is a free, public feed of the Internet risks that can take a websi
 
 | Pieza | Dónde | Qué hace |
 |---|---|---|
-| Recolector | `ingest/run.mjs`, `ingest/fuentes.mjs` | Lee las fuentes, normaliza y arma la instantánea. Sin dependencias. Corre en GitHub Actions. |
+| Recolector | `ingest/armar.mjs`, `ingest/fuentes.mjs`, `ingest/run.mjs` | Lee las fuentes, normaliza y arma la instantánea. Sin dependencias. Lo corre el propio Worker cuando una fuente cambia (y al menos cada 9 minutos); `run.mjs` es la línea de comandos y el respaldo en GitHub Actions. |
+| Lectura por minuto | `worker/minuto.ts` | Dos veces por minuto pregunta a las fuentes que publican seguido (páginas de estado, avisos de GitHub, catálogo de CISA) si cambiaron, con su etiqueta: casi siempre la respuesta es «sin cambios» y no pesa nada. Solo si algo cambió se rearma la instantánea. |
+| Protocolo DPM | `worker/dpm.ts` | Reporta cada minuto, a un tercero, cada cuánto se leyeron de verdad las fuentes ([Protocolo DPM](https://datosmexico.org/dpm)): la frescura la mide el pulso, no la afirma el sitio. Sin el secreto `DPM_LLAVE` no reporta nada. |
 | Worker | `worker/index.ts` | API `/api/v1/*`, RSS, JSON Feed, insignia y recepción de la instantánea (KV). |
 | México | `ingest/fuentes.mjs` (`iodaMexico`), `/mexico` | Señales de corte por proveedor de Internet y por estado (IODA), con las alertas que tocan al país. |
 | Alcance y riesgo | `ingest/fuentes.mjs` (`alcance`, `riesgoDe`, `alertasGhsa`, `alertasKev`) | Junta los avisos que piden la misma acción, marca qué tan usado es lo afectado (descargas, vía ecosyste.ms) y dice en una línea qué puede pasar. Reglas en `/metodologia`. |
@@ -23,7 +25,7 @@ Network Alert is a free, public feed of the Internet risks that can take a websi
 | Sitio | `src/` (Astro estático) | Panel, guía, fuentes, metodología, API, apoyar. |
 | Vigía privado | `ingest/vigia.mjs` | Revisa tus propios dominios (lista en `dominios.txt`, fuera del repo). |
 
-Todo corre en planes gratuitos: Cloudflare Workers con assets estáticos, un espacio KV (una escritura cada 10 min), una base D1 (el archivo solo escribe lo que cambió en cada lectura) y GitHub Actions de repositorio público.
+Casi todo cabe en planes gratuitos: Cloudflare Workers con assets estáticos, un espacio KV (una escritura cada vez que se rearma la instantánea), una base D1 (el archivo solo escribe lo que cambió en cada lectura) y GitHub Actions de repositorio público. La excepción es la lectura por minuto: cada pasada hace unas 90 consultas a las fuentes y el plan gratuito de Workers permite 50 por ejecución, así que pide el plan de pago de Workers (o quitar el reloj por minuto y dejar el recolector de GitHub cada 10 minutos, como antes).
 
 ## Desarrollo
 

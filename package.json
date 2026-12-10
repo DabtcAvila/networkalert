@@ -20,7 +20,8 @@
     "preview": "astro build && wrangler dev",
     "deploy:preview": "astro build && wrangler deploy --env preview",
     "deploy": "astro build && wrangler deploy",
-    "deploy:www": "wrangler deploy -c www/wrangler.jsonc"
+    "deploy:www": "wrangler deploy -c www/wrangler.jsonc",
+    "prueba:minuto": "node scripts/prueba-minuto.mjs"
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.7.4",

@@ -19,6 +19,8 @@
  *  POST /api/lista                  pide avisos por correo (o guarda un cambio si trae la llave)
  *  POST /api/lista/confirmar · /ver · /baja   confirmar, leer y borrar una lista con la llave del correo
  *  POST /api/lista/vuelta           corre a mano una vuelta de avisos (Bearer NA_INGEST_KEY)
+ *  POST /api/minuto                 corre a mano una pasada de la lectura por minuto (Bearer NA_INGEST_KEY)
+ *  GET  /api/v1/dpm/comprobacion/<dato>   lo que el pulso del Protocolo DPM viene a comprobar (worker/dpm.ts)
  *  GET  /alerta/<slug>              página propia de una alerta, activa o archivada (worker/paginas.ts)
  *  GET  /archivo · /archivo/AAAA-MM archivo de alertas por mes
  *  GET  /sitemap-alertas.xml        sitemap de las páginas de alertas
@@ -30,6 +32,10 @@
  */
 import { baja, confirma, solicita, ver, vuelta, type Correo, type Salida } from './avisos';
 import { normaliza, revisar } from './revisar';
+import { armar, demasiadasCaidas } from '../ingest/armar.mjs';
+import { PLATAFORMAS, RUTA_KEV, configurar, rutasGhsa } from '../ingest/fuentes.mjs';
+import { MEMORIA_VACIA, pasada, rutasDe, type Dato, type Memoria } from './minuto';
+import { anotar, comprobacion, datoDe, reportar } from './dpm';
 import { aplica, aplicaResumenes, completa, completaResumenes, type IA, type Mapa } from './traducir';
 import { archiva, delMes, delPais, paraSitemap, porSlug, slugDe, SLUG_VALIDO, type Guardada } from './archivo';
 import { descripcionDe, ficha, horaMx, indexable, ldAlerta, listaArchivo, listaHistorial, meses, navMeses, nombreMes, reescribe, renglonHoy, resumenMexico, sitemap, tablero, tarjeta, type Estado, type Mexico } from './paginas';
@@ -56,6 +62,11 @@ interface Env {
   DB?: D1Database;
   EMAIL?: Correo;
   ORIGEN?: string;
+  // Cortes verificados de Cloudflare Radar (opcional; el mismo permiso gratuito que usa el recolector en GitHub).
+  CF_RADAR_TOKEN?: string;
+  // Protocolo DPM: dirección del pulso (variable) y llave de reporte del sistema (`wrangler secret put DPM_LLAVE`).
+  DPM_PULSO?: string;
+  DPM_LLAVE?: string;
 }
 
 const VERSION = '1.0.0';
@@ -186,6 +197,12 @@ async function ingest(request: Request, env: Env, ctx: ExecutionContext): Promis
   try { s = JSON.parse(texto) as Snapshot; } catch { return fallo(400, 'JSON inválido.'); }
   if (s?.version !== 1 || !Array.isArray(s.alerts) || !Array.isArray(s.sources) || !s.status?.level || Number.isNaN(Date.parse(s.generated_at))) return fallo(422, 'La instantánea no cumple el esquema v1.');
   if (s.alerts.some((a) => !a.id || !a.title || !/^https:\/\//.test(a.url))) return fallo(422, 'Hay alertas sin fuente enlazada.');
+  await recibir(s, env, ctx);
+  return json({ ok: true, alerts: s.alerts.length, generated_at: s.generated_at }, 'no-store');
+}
+
+/** Guarda una instantánea ya armada: le pone títulos en español y página a cada alerta, la publica y la archiva. */
+async function recibir(s: Snapshot, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<void> {
   // Títulos y resúmenes en español: se aplican los ya traducidos y, tras responder, se traducen los nuevos.
   const [mapa, resumenes] = (await Promise.all([CLAVE_TITULOS, CLAVE_RESUMENES].map((k) => env.NA_KV.get(k, 'json').catch(() => null)))).map((m) => (m as Mapa | null) ?? {});
   aplica(s.alerts, mapa); aplicaResumenes(s.alerts, resumenes);
@@ -208,7 +225,6 @@ async function ingest(request: Request, env: Env, ctx: ExecutionContext): Promis
   ctx.waitUntil(traduce().catch((e) => console.error('traducir', String(e)))
     .then(() => (env.DB ? archiva(env.DB, s) : null))
     .then((r) => { if (r && r.guardadas + r.cerradas) console.log('archivo', JSON.stringify(r)); }, (e) => console.error('archivo', String(e))));
-  return json({ ok: true, alerts: s.alerts.length, generated_at: s.generated_at }, 'no-store');
 }
 
 // ---------------------------------------------------------------------------
@@ -331,11 +347,56 @@ async function revisa(request: Request, env: Env, ctx: ExecutionContext, url: UR
 // Reloj del recolector. El cron de GitHub Actions puede atrasarse horas o no arrancar; este reloj de Cloudflare
 // corre cada 5 minutos y, si el dato tiene 9 minutos o más, pide a GitHub que ejecute el recolector.
 const REPO = 'DabtcAvila/networkalert';
+// Desde que el Worker rearma la instantánea él mismo (lectura por minuto), el recolector de GitHub es el respaldo:
+// se le llama solo si el dato lleva este tiempo sin renovarse.
+const RESPALDO_MS = 14 * 60_000;
+// Aunque ninguna fuente rápida avise de un cambio, la instantánea se rearma a los nueve minutos (las fuentes lentas).
+const REARMAR_MS = 9 * 60_000, MEDIO_MINUTO = 30_000;
+const ESENCIALES = ['github-advisories', 'cisa-kev'];
+
+/**
+ * Una pasada de la lectura por minuto (worker/minuto.ts): pregunta a las fuentes rápidas si cambiaron, anota la lectura
+ * para el Protocolo DPM y, si algo cambió o la instantánea ya tiene nueve minutos, la rearma aquí mismo.
+ */
+async function unaPasada(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<{ cambio: boolean; rearmada: boolean; datos: unknown; fallas: string[] }> {
+  if (!env.DB) return { cambio: false, rearmada: false, datos: null, fallas: ['sin base de datos'] };
+  const db = env.DB, llave = env.GH_DISPATCH_TOKEN;
+  const fila = await db.prepare('SELECT json FROM minuto_memoria WHERE id = 1').first<{ json: string }>();
+  const memoria = fila ? (JSON.parse(fila.json) as Memoria) : MEMORIA_VACIA;
+  const p = await pasada(rutasDe(PLATAFORMAS, rutasGhsa(), RUTA_KEV, memoria), memoria, fetch, Date.now, (r): Record<string, string> => (r.dato === 'avisos' && llave ? { authorization: `Bearer ${llave}`, 'x-github-api-version': '2022-11-28' } : {}));
+  if (p.memoriaCambio) await db.prepare('INSERT INTO minuto_memoria (id, json, guardada_en) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET json = excluded.json, guardada_en = excluded.guardada_en').bind(JSON.stringify(p.memoria), p.instante).run();
+  await anotar(db, (Object.keys(p.datos) as Dato[]).filter((d) => p.datos[d].ok).map((d) => ({ dato: d, instante: p.instante, nuevos: p.datos[d].nuevos })));
+  const texto = await env.NA_KV.get(CLAVE), previa = texto ? (JSON.parse(texto) as Snapshot) : null;
+  const edad = previa ? Date.now() - Date.parse(previa.generated_at) : Infinity;
+  let rearmada = false;
+  if (p.cambio || edad >= REARMAR_MS) {
+    configurar({ GITHUB_TOKEN: llave, CF_RADAR_TOKEN: env.CF_RADAR_TOKEN });
+    const s = (await armar(previa)) as unknown as Snapshot;
+    // Frenos: con más de la mitad de las fuentes caídas no se pisa lo publicado; y si desde aquí no se pudo leer una
+    // de las dos fuentes de fallas (GitHub rechaza consultas sin llave desde la red de Cloudflare), tampoco: se deja al
+    // recolector de respaldo, que sí puede, en vez de publicar esas alertas como viejas una y otra vez.
+    const sinLoEsencial = s.sources.some((f) => ESENCIALES.includes(f.id) && f.ok === false);
+    if (!demasiadasCaidas(s as never) && !sinLoEsencial) { await recibir(s, env, ctx); rearmada = true; }
+  }
+  return { cambio: p.cambio, rearmada, datos: p.datos, fallas: p.leidas.filter((l) => !l.ok).map((l) => `${l.ruta.fuente}:${l.estado}`) };
+}
+
+/** Lo que corre cada minuto: dos pasadas, una al empezar y otra medio minuto después, y el reporte al pulso. */
+async function porMinuto(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<void> {
+  const inicio = Date.now();
+  for (let vuelta = 0; vuelta < 2; vuelta++) {
+    if (vuelta > 0) await scheduler.wait(Math.max(0, MEDIO_MINUTO - (Date.now() - inicio)));
+    try { const r = await unaPasada(env, ctx); if (r.cambio || r.rearmada || r.fallas.length > 4) console.log('minuto', JSON.stringify(r)); }
+    catch (e) { console.error('minuto', String(e)); }
+  }
+  const dicho = await reportar(env, Date.now());
+  if (!/^(nada pendiente|sin llave|\d+ minuto)/.test(dicho)) console.log('dpm', dicho);
+}
 async function reloj(env: Env): Promise<void> {
   const texto = await env.NA_KV.get(CLAVE);
   const edad = texto ? Date.now() - Date.parse((JSON.parse(texto) as Snapshot).generated_at) : Infinity;
   await anota(env, { revisiones: 1, atrasadas: edad > 30 * 60_000 ? 1 : 0 });
-  if (!env.GH_DISPATCH_TOKEN || edad < 9 * 60_000) return;
+  if (!env.GH_DISPATCH_TOKEN || edad < RESPALDO_MS) return;
   const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/recolector.yml/dispatches`, {
     method: 'POST', signal: AbortSignal.timeout(15_000), body: JSON.stringify({ ref: 'main' }),
     headers: { Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'networkalert-reloj', 'Content-Type': 'application/json' },
@@ -479,9 +540,14 @@ async function pagina(env: Env, ctx: ExecutionContext, url: URL, ruta: string, s
 }
 
 export default {
-  async scheduled(_evento: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(reloj(env).catch((e) => console.error('reloj', String(e))));
-    ctx.waitUntil(avisos(env).catch((e) => console.error('avisos', String(e))));
+  async scheduled(evento: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    // El reloj de respaldo y los avisos por correo siguen cada cinco minutos, como antes.
+    if (new Date(evento.scheduledTime).getUTCMinutes() % 5 === 0) {
+      ctx.waitUntil(reloj(env).catch((e) => console.error('reloj', String(e))));
+      ctx.waitUntil(avisos(env).catch((e) => console.error('avisos', String(e))));
+    }
+    // La lectura por minuto dura medio minuto (dos pasadas): se espera aquí, no en segundo plano.
+    await porMinuto(env, ctx).catch((e) => console.error('minuto', String(e)));
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -489,6 +555,13 @@ export default {
 
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...BASE, 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Max-Age': '86400' } });
     if (ruta === '/api/ingest') return request.method === 'POST' ? ingest(request, env, ctx) : fallo(405, 'Método no permitido.', { Allow: 'POST' });
+    if (ruta === '/api/minuto') {
+      // Una pasada a mano, con la llave del recolector: sirve para probar donde no hay reloj (la vista previa).
+      const dada = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+      if (request.method !== 'POST') return fallo(405, 'Método no permitido.', { Allow: 'POST' });
+      if (!env.NA_INGEST_KEY || !dada || !(await llaveValida(dada, env.NA_INGEST_KEY))) return fallo(401, 'No autorizado.');
+      return json({ ...(await unaPasada(env, ctx)), dpm: await reportar(env, Date.now()) }, 'no-store');
+    }
     if (ruta === '/api/lista' || ruta.startsWith('/api/lista/')) return lista(request, env, ruta, url);
     const esDonar = ruta === '/api/donar' && request.method === 'POST';
     if (!esDonar && request.method !== 'GET' && request.method !== 'HEAD') return fallo(405, 'Método no permitido.', { Allow: ruta === '/api/donar' ? 'POST' : 'GET, HEAD, OPTIONS' });
@@ -502,6 +575,8 @@ export default {
     if (ruta === '/api/donar/estado') return json({ abierto: mpListo(env), minimo_mxn: DON_MIN, maximo_mxn: DON_MAX, public_key: mpListo(env) ? env.MP_PUBLIC_KEY : null }, 'no-store');
 
     if (ruta === '/api/v1/check') return revisa(request, env, ctx, url);
+    const comprobar = /^\/api\/v1\/dpm\/comprobacion\/([a-z0-9-]{2,40})$/.exec(ruta);
+    if (comprobar) { const d = datoDe(comprobar[1]); return d && env.DB ? json(await comprobacion(env.DB, d, Date.now()), 'no-store') : fallo(404, 'Dato desconocido.'); }
     if (ruta === '/api/v1/history') return historial(env);
 
     const snap = await leer(env);

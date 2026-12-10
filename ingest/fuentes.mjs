@@ -4,6 +4,12 @@
 // Todas son públicas y gratuitas. Las que piden credencial (opcional) se saltan si no hay variable de entorno.
 
 const UA = 'NetworkAlert/1.0 (+https://networkalert.dev/fuentes)';
+
+// Credenciales opcionales (GITHUB_TOKEN, CF_RADAR_TOKEN). En la línea de comandos salen del entorno; dentro del Worker,
+// donde no hay `process`, las pone quien lo llama con `configurar`.
+const ENTORNO = {};
+export function configurar(valores) { for (const [k, v] of Object.entries(valores)) if (v) ENTORNO[k] = v; }
+const credencial = (nombre) => ENTORNO[nombre] ?? globalThis.process?.env?.[nombre];
 const DIA = 86_400_000;
 
 export async function pedir(url, { timeout = 20_000, headers = {}, tipo = 'json' } = {}) {
@@ -130,8 +136,10 @@ export function alertasKev(vulnerabilidades) {
     };
   });
 }
+/** El catálogo de CISA en JSON. */
+export const RUTA_KEV = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json';
 async function kev() {
-  const j = await pedir('https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json', { timeout: 40_000 });
+  const j = await pedir(RUTA_KEV, { timeout: 40_000 });
   const corte = desdeHace(30);
   return alertasKev(j.vulnerabilities.filter((v) => Date.parse(v.dateAdded) >= corte));
 }
@@ -222,11 +230,14 @@ export function alertasGhsa(avisos) {
     };
   });
 }
+/** Las dos consultas a la base de avisos de GitHub (críticos y altos de los últimos 7 días). Las usa también la lectura por minuto. */
+export function rutasGhsa(ahora = Date.now()) {
+  const desde = new Date(ahora - 7 * 86_400_000).toISOString().slice(0, 10);
+  return ['critical', 'high'].map((sev) => `https://api.github.com/advisories?type=reviewed&severity=${sev}&published=%3E%3D${desde}&per_page=100&sort=published&direction=desc`);
+}
 async function ghsa() {
-  const headers = process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}`, 'x-github-api-version': '2022-11-28' } : {};
-  const desde = new Date(desdeHace(7)).toISOString().slice(0, 10);
-  const pag = (sev) => pedir(`https://api.github.com/advisories?type=reviewed&severity=${sev}&published=%3E%3D${desde}&per_page=100&sort=published&direction=desc`, { headers });
-  const [crit, altas] = await Promise.all([pag('critical'), pag('high')]);
+  const llave = credencial('GITHUB_TOKEN'), headers = llave ? { authorization: `Bearer ${llave}`, 'x-github-api-version': '2022-11-28' } : {};
+  const [crit, altas] = await Promise.all(rutasGhsa().map((u) => pedir(u, { headers })));
   const corteAltas = desdeHace(3);
   return alertasGhsa([...crit, ...altas.filter((a) => Date.parse(a.published_at) >= corteAltas)].filter((a) => !a.withdrawn_at));
 }
@@ -378,7 +389,7 @@ async function iodaMexico() {
 const CAUSA_RADAR = { TECHNICAL_PROBLEM: 'problema técnico', POWER_OUTAGE: 'apagón eléctrico', CABLE_CUT: 'corte de cable', GOVERNMENT_DIRECTED: 'corte ordenado por el gobierno', WEATHER: 'clima', CYBERATTACK: 'ciberataque', MILITARY_ACTION: 'acción militar', MAINTENANCE: 'mantenimiento', FIRE: 'incendio', EARTHQUAKE: 'sismo', NATURAL_DISASTER: 'desastre natural', UNKNOWN: 'causa desconocida' };
 const nombrePais = new Intl.DisplayNames(['es'], { type: 'region' });
 async function radar() {
-  const token = process.env.CF_RADAR_TOKEN;
+  const token = credencial('CF_RADAR_TOKEN');
   if (!token) return null;
   const j = await pedir('https://api.cloudflare.com/client/v4/radar/annotations/outages?dateRange=7d&limit=100&format=json', { headers: { authorization: `Bearer ${token}` } });
   return (j.result?.annotations ?? []).map((a) => {

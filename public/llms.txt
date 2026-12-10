@@ -1,6 +1,6 @@
 # Network Alert
 
-> Recurso público y gratuito que compila, cada 10 minutos, los riesgos de Internet que pueden afectar a quien mantiene sitios web y apps: vulnerabilidades con explotación confirmada, caídas de plataformas y cortes de Internet por país. Sitio en español; los títulos de las alertas van en el idioma de su fuente.
+> Recurso público y gratuito que compila los riesgos de Internet (el estado de las plataformas y los avisos de seguridad, cada minuto; lo demás, cada 10 minutos) que pueden afectar a quien mantiene sitios web y apps: vulnerabilidades con explotación confirmada, caídas de plataformas y cortes de Internet por país. Sitio en español; los títulos de las alertas van en el idioma de su fuente.
 
 Cada alerta incluye:
 - Enlace a su fuente primaria (`url`), siempre https

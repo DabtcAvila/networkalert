@@ -67,3 +67,20 @@ CREATE TABLE IF NOT EXISTS alertas (
 CREATE INDEX IF NOT EXISTS alertas_slug ON alertas (slug);
 CREATE INDEX IF NOT EXISTS alertas_primera ON alertas (primera);
 CREATE INDEX IF NOT EXISTS alertas_abiertas ON alertas (cerrada) WHERE cerrada IS NULL;
+
+-- Protocolo DPM (worker/dpm.ts): una fila por dato y minuto con las lecturas que de verdad ocurrieron. De aquí sale
+-- lo que se le reporta al pulso y lo que contesta la comprobación pública. Se borra a los dos días.
+CREATE TABLE IF NOT EXISTS dpm_minutos (
+  dato TEXT NOT NULL,
+  minuto INTEGER NOT NULL,               -- inicio del minuto, en milisegundos
+  refrescos INTEGER NOT NULL,            -- lecturas buenas dentro del minuto
+  primero INTEGER NOT NULL,
+  ultimo INTEGER NOT NULL,
+  intervalo_max_ms INTEGER NOT NULL,     -- el mayor espacio entre dos lecturas seguidas del mismo minuto
+  observaciones INTEGER NOT NULL,        -- datos nuevos que trajeron esas lecturas
+  enviado INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (dato, minuto)
+);
+CREATE TABLE IF NOT EXISTS dpm_apuntes (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+-- La memoria de la lectura por minuto (worker/minuto.ts): la etiqueta y la huella de cada dirección vigilada.
+CREATE TABLE IF NOT EXISTS minuto_memoria (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, guardada_en INTEGER NOT NULL);

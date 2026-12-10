@@ -2,7 +2,7 @@ export const SITE = {
   name: 'Network Alert',
   url: 'https://networkalert.dev',
   lema: 'Lo que hoy puede tumbar tu sitio, en una sola página.',
-  descripcion: 'Recurso público y gratuito: vulnerabilidades explotadas, caídas de plataformas y cortes de Internet en el mundo y en México, con fuente enlazada y actualizado cada 10 minutos.',
+  descripcion: 'Recurso público y gratuito: vulnerabilidades explotadas, caídas de plataformas y cortes de Internet en el mundo y en México, con fuente enlazada. Plataformas y avisos de seguridad se revisan cada minuto; lo demás, cada 10.',
   contacto: 'contacto@networkalert.dev',
   seguridad: 'seguridad@networkalert.dev',
   repo: 'https://github.com/DabtcAvila/networkalert',

@@ -16,7 +16,8 @@
   "routes": [{ "pattern": "networkalert.dev", "custom_domain": true }],
   "workers_dev": false,
   // Reloj del recolector: cada 5 minutos revisa la edad del dato y, si hace falta, dispara el workflow en GitHub.
-  "triggers": { "crons": ["*/5 * * * *"] },
+  // Cada minuto: la lectura por minuto (worker/minuto.ts). El reloj de respaldo y los avisos por correo siguen cada cinco.
+  "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true },
   // La llave del recolector (NA_INGEST_KEY) va con `wrangler secret put`, nunca aquí.
   "kv_namespaces": [{ "binding": "NA_KV", "id": "af05eed469d5456daf6b33b8899e0cc8" }],
@@ -29,7 +30,7 @@
   "ai": { "binding": "AI" },
   // Avisos por correo de «Mi lista» (ver worker/avisos.ts y worker/esquema.sql).
   // MP_PUBLIC_KEY: llave pública del cobro de donaciones (va al navegador). El Access Token va con `wrangler secret put MP_ACCESS_TOKEN`.
-  "vars": { "ORIGEN": "https://networkalert.dev", "MP_PUBLIC_KEY": "APP_USR-7b5d2179-07cf-4c00-9158-5670ab983bb9" },
+  "vars": { "ORIGEN": "https://networkalert.dev", "MP_PUBLIC_KEY": "APP_USR-7b5d2179-07cf-4c00-9158-5670ab983bb9", "DPM_PULSO": "https://api.datosmexico.org/dpm/v1" },
   "d1_databases": [{ "binding": "DB", "database_name": "networkalert", "database_id": "be7007a1-cb78-4c6c-8a01-a0f3a6ffdddc" }],
   "send_email": [{ "name": "EMAIL" }],
   "env": {
