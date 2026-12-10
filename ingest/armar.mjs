@@ -69,10 +69,18 @@ function nivel(alertas, plataformas) {
     factors: { platforms_critical: caidas.length, platforms_major: mayores.length, exploited_wide_72h: nAtaque, critical_packages_wide_72h: nCriticas, mexico_outage: mexico, country_outages_high: otros.length } };
 }
 
-/** Lee todas las fuentes y devuelve la instantánea nueva. `previa`: la instantánea publicada, o null si es la primera. */
-export async function armar(previa) {
+/**
+ * Lee las fuentes y devuelve la instantánea nueva. `previa`: la instantánea publicada, o null si es la primera.
+ *
+ * `solo`: qué fuentes leer en esta corrida (por omisión, todas). Las demás se conservan EXACTAMENTE como estaban en la
+ * instantánea anterior: sus alertas, su plataforma y su estado, sin marcarlas como no actualizadas, porque nadie intentó
+ * leerlas. Lo usa el Worker, que rearma solo lo que él vigila por minuto; hay fuentes que desde su red no se pueden leer
+ * (IODA y SANS lo rechazan) y esas las sigue leyendo el recolector completo cada diez minutos.
+ */
+export async function armar(previa, { solo = null } = {}) {
   const inicio = Date.now();
   const resultados = await Promise.all(FUENTES.filter((f) => f.run).map(async (f) => {
+    if (solo && !solo(f)) return { f, conservada: true };
     const t = Date.now();
     try { return { f, valor: await f.run(), ms: Date.now() - t }; }
     catch (e) { return { f, error: String(e?.message ?? e), ms: Date.now() - t }; }
@@ -85,7 +93,15 @@ export async function armar(previa) {
   // México por estado y por proveedor. Si la fuente falla se conserva lo último, señalado como no actualizado.
   let mexico = previa?.mexico ? { ...previa.mexico, stale: true } : null;
 
-  for (const { f, valor, error, ms } of resultados) {
+  for (const { f, valor, error, ms, conservada } of resultados) {
+    if (conservada) {
+      alertas.push(...(previa?.alerts ?? []).filter((a) => a.source === f.id));
+      const pv = previa?.platforms?.find((p) => `status-${p.id}` === f.id);
+      if (pv) plataformas.push(pv);
+      if (f.kind === 'mexico') mexico = previa?.mexico ?? null;
+      fuentes.push(previa?.sources?.find((s) => s.id === f.id) ?? { id: f.id, name: f.name, url: f.url, license: f.license, kind: f.kind, ok: null, note: 'Todavía sin leer.', items: 0 });
+      continue;
+    }
     const estado = { id: f.id, name: f.name, url: f.url, license: f.license, kind: f.kind, ok: !error, fetched_at: new Date().toISOString(), ms, items: 0 };
     if (error || valor == null) {
       if (valor == null && !error) { estado.ok = null; estado.note = 'Sin credencial configurada; fuente opcional omitida.'; }
@@ -107,9 +123,12 @@ export async function armar(previa) {
     fuentes.push(estado);
   }
 
+  const algoLeido = resultados.some((r) => !r.conservada);
+  const comoEstaba = (id) => previa?.sources?.find((s) => s.id === id);
   // Enriquecimiento con EPSS para todo lo que tenga CVE.
   const epssFuente = { ...FUENTES.find((f) => f.id === 'first-epss'), run: undefined, ok: true, fetched_at: new Date().toISOString(), items: 0 };
-  try {
+  if (!algoLeido && comoEstaba('first-epss')) Object.assign(epssFuente, comoEstaba('first-epss'));
+  else try {
     const cves = [...new Set(alertas.map((a) => a.extra?.cve).filter(Boolean))];
     const mapa = cves.length ? await epss(cves) : new Map();
     for (const a of alertas) { const e = mapa.get(a.extra?.cve); if (e) a.extra.epss = e; }
@@ -120,7 +139,8 @@ export async function armar(previa) {
   // Alcance: qué tan usado es cada paquete afectado (y qué fallas en ataque tocan productos de uso común).
   const alcanceFuente = { ...FUENTES.find((f) => f.id === 'ecosystems'), run: undefined, ok: true, fetched_at: new Date().toISOString(), items: 0 };
   const cacheAlcance = { ...(previa?.reach_cache ?? {}) };
-  try { alcanceFuente.items = await alcance(alertas, cacheAlcance); alcanceFuente.last_ok_at = alcanceFuente.fetched_at; }
+  if (!algoLeido && comoEstaba('ecosystems')) Object.assign(alcanceFuente, comoEstaba('ecosystems'));
+  else try { alcanceFuente.items = await alcance(alertas, cacheAlcance); alcanceFuente.last_ok_at = alcanceFuente.fetched_at; }
   catch (e) { alcanceFuente.ok = false; alcanceFuente.error = String(e?.message ?? e); alcanceFuente.last_ok_at = previa?.sources?.find((s) => s.id === 'ecosystems')?.last_ok_at ?? null; }
   fuentes.push(alcanceFuente);
 
