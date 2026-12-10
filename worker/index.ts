@@ -352,6 +352,7 @@ const REPO = 'DabtcAvila/networkalert';
 const RESPALDO_MS = 14 * 60_000;
 // Aunque ninguna fuente rápida avise de un cambio, la instantánea se rearma a los nueve minutos (las fuentes lentas).
 const REARMAR_MS = 9 * 60_000, MEDIO_MINUTO = 30_000;
+const ESENCIALES = ['github-advisories', 'cisa-kev'];
 
 /**
  * Una pasada de la lectura por minuto (worker/minuto.ts): pregunta a las fuentes rápidas si cambiaron, anota la lectura
@@ -371,8 +372,11 @@ async function unaPasada(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }
   if (p.cambio || edad >= REARMAR_MS) {
     configurar({ GITHUB_TOKEN: llave, CF_RADAR_TOKEN: env.CF_RADAR_TOKEN });
     const s = (await armar(previa)) as unknown as Snapshot;
-    // Freno: con más de la mitad de las fuentes caídas no se pisa lo publicado.
-    if (!demasiadasCaidas(s as never)) { await recibir(s, env, ctx); rearmada = true; }
+    // Frenos: con más de la mitad de las fuentes caídas no se pisa lo publicado; y si desde aquí no se pudo leer una
+    // de las dos fuentes de fallas (GitHub rechaza consultas sin llave desde la red de Cloudflare), tampoco: se deja al
+    // recolector de respaldo, que sí puede, en vez de publicar esas alertas como viejas una y otra vez.
+    const sinLoEsencial = s.sources.some((f) => ESENCIALES.includes(f.id) && f.ok === false);
+    if (!demasiadasCaidas(s as never) && !sinLoEsencial) { await recibir(s, env, ctx); rearmada = true; }
   }
   return { cambio: p.cambio, rearmada, datos: p.datos, fallas: p.leidas.filter((l) => !l.ok).map((l) => `${l.ruta.fuente}:${l.estado}`) };
 }
