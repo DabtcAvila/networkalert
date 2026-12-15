@@ -84,3 +84,9 @@ CREATE TABLE IF NOT EXISTS dpm_minutos (
 CREATE TABLE IF NOT EXISTS dpm_apuntes (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 -- La memoria de la lectura por minuto (worker/minuto.ts): la etiqueta y la huella de cada dirección vigilada.
 CREATE TABLE IF NOT EXISTS minuto_memoria (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, guardada_en INTEGER NOT NULL);
+
+-- Personas distintas por día, para el Protocolo DPM (worker/personas.ts). De cada visita a una página con alertas queda
+-- una huella que solo sirve ese día; al cerrarlo se cuentan, y huellas y sal se borran. Queda el número.
+CREATE TABLE IF NOT EXISTS dpm_sales (fecha TEXT PRIMARY KEY, sal TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS dpm_personas (fecha TEXT NOT NULL, huella TEXT NOT NULL, PRIMARY KEY (fecha, huella)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS dpm_personas_dias (fecha TEXT PRIMARY KEY, personas INTEGER NOT NULL, reportado INTEGER NOT NULL DEFAULT 0, intento_en INTEGER);

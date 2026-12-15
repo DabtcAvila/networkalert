@@ -37,6 +37,7 @@ import { armar, demasiadasCaidas } from '../ingest/armar.mjs';
 import { PLATAFORMAS, RUTA_KEV, configurar, rutasGhsa } from '../ingest/fuentes.mjs';
 import { MEMORIA_VACIA, pasada, rutasDe, type Dato, type Memoria } from './minuto';
 import { anotar, comprobacion, datoDe, reportar } from './dpm';
+import { anotarPersona, cerrarPersonas, esLectura } from './personas';
 import { aplica, aplicaResumenes, completa, completaResumenes, type IA, type Mapa } from './traducir';
 import { archiva, delMes, delPais, paraSitemap, porSlug, slugDe, SLUG_VALIDO, type Guardada } from './archivo';
 import { descripcionDe, ficha, horaMx, indexable, ldAlerta, listaArchivo, listaHistorial, meses, navMeses, nombreMes, reescribe, renglonHoy, resumenMexico, sitemap, tablero, tarjeta, type Estado, type Mexico } from './paginas';
@@ -404,6 +405,9 @@ async function porMinuto(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }
   }
   const dicho = await reportar(env, Date.now());
   if (!/^(nada pendiente|sin llave|\d+ minuto)/.test(dicho)) console.log('dpm', dicho);
+  // Las personas del día: al cerrar cada día se cuentan, se borran sus huellas y se reporta el número.
+  const personas = await cerrarPersonas(env, Date.now());
+  if (personas) console.log('dpm personas', personas);
 }
 async function reloj(env: Env): Promise<void> {
   const texto = await env.NA_KV.get(CLAVE);
@@ -575,7 +579,7 @@ export default {
       const dada = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
       if (request.method !== 'POST') return fallo(405, 'Método no permitido.', { Allow: 'POST' });
       if (!env.NA_INGEST_KEY || !dada || !(await llaveValida(dada, env.NA_INGEST_KEY))) return fallo(401, 'No autorizado.');
-      return json({ ...(await unaPasada(env, ctx)), dpm: await reportar(env, Date.now()) }, 'no-store');
+      return json({ ...(await unaPasada(env, ctx)), dpm: await reportar(env, Date.now()), personas: await cerrarPersonas(env, Date.now()) }, 'no-store');
     }
     if (ruta === '/api/lista' || ruta.startsWith('/api/lista/')) return lista(request, env, ruta, url);
     const esDonar = ruta === '/api/donar' && request.method === 'POST';
@@ -603,7 +607,14 @@ export default {
     if (ruta === '/badge.svg') return insignia(snap?.datos ?? null);
     if (!ruta.startsWith('/api/')) {
       // Si escribir el contenido falla, se sirve la página estática: el sitio nunca se cae por esto.
-      try { const p = await pagina(env, ctx, url, ruta, snap); if (p) return p; }
+      try {
+        const p = await pagina(env, ctx, url, ruta, snap);
+        if (p) {
+          // Alguien abrió una página con alertas: cuenta como persona del día (worker/personas.ts). Va aparte: nunca retrasa ni tumba la página.
+          if (p.status === 200 && env.DB && esLectura(request.method, ruta, request.headers.get('accept'), request.headers.get('user-agent'), request.headers.get('cf-connecting-ip'), (request as unknown as { cf?: { verifiedBotCategory?: string } }).cf?.verifiedBotCategory)) ctx.waitUntil(anotarPersona(env.DB, request.headers.get('cf-connecting-ip') ?? '', request.headers.get('user-agent') ?? '', Date.now()).catch((e) => console.error('personas', String(e))));
+          return p;
+        }
+      }
       catch (e) { console.error('pagina', ruta, String(e)); return env.ASSETS.fetch(request); }
     }
     if (!snap) return fallo(503, 'Todavía no hay una instantánea publicada.', { 'Retry-After': '120' });

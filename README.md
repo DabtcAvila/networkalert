@@ -49,3 +49,12 @@ Una entrada en `FUENTES` de `ingest/fuentes.mjs` con `id`, `name`, `url`, `licen
 ## Licencias
 
 Código MIT. Compilación de datos CC BY 4.0; cada alerta conserva la licencia de su fuente (`/fuentes`).
+
+## Personas distintas por día (Protocolo DPM)
+
+Desde el 14 de diciembre de 2026 el sitio le reporta al pulso del Protocolo DPM cuántas personas distintas abrieron cada
+día una página con alertas (`worker/personas.ts`). De cada visita queda solo una huella que sirve ese día: SHA-256 de la
+sal del día, la dirección de internet y el navegador. La dirección no se guarda. Al cerrar el día (hora del centro de
+México) se cuentan las huellas y se borran con su sal; queda el número, que se manda a `POST /dpm/v1/usuarios`. No cuentan
+los robots, la API ni los canales RSS. Pruebas: `npm run prueba:personas`. Lo dice la página de privacidad.
+
