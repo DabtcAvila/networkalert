@@ -4,7 +4,7 @@ import Portadilla from '../components/Portadilla.astro';
 const no = [
   ['Sin cuentas', 'No hay registro ni contraseñas.', 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0M4 4l16 16'],
   ['Sin cookies', 'Ni propias ni de terceros.', 'M12 21a9 9 0 119-9 4 4 0 01-5-4 4 4 0 01-4-5M9 14h.01M14 16h.01M10 9h.01'],
-  ['Visitas anónimas', 'Contamos visitas, no personas.', 'M4 20V10M10 20V4M16 20v-7M22 20H2'],
+  ['Visitas anónimas', 'Contamos cuántos nos leen, nunca quién.', 'M4 20V10M10 20V4M16 20v-7M22 20H2'],
   ['Sin publicidad', 'Nadie paga por aparecer.', 'M3 11v2a1 1 0 001 1h3l5 4V6L7 10H4a1 1 0 00-1 1zM16 9l5 6M21 9l-5 6'],
 ];
 ---
@@ -22,6 +22,8 @@ const no = [
     <p>Cloudflare procesa tu IP para servir la página y frenar abusos. No guardamos historial de visitantes.</p>
     <h2>Conteo de visitas</h2>
     <p>Usamos Cloudflare Web Analytics para saber cuántas visitas hay y qué tan rápido carga el sitio. Según Cloudflare, no usa cookies ni identifica personas. No vendemos ni cruzamos ese dato con nada.</p>
+    <h2>Personas distintas por día</h2>
+    <p>Para saber cuántas personas distintas reciben las alertas cada día, de cada visita a una página con alertas calculamos una huella con tu dirección de internet y tu navegador, mezclados con una clave al azar que cambia cada día. Esa huella no permite saber tu dirección ni reconocerte al día siguiente. Al terminar el día contamos las huellas y las borramos junto con la clave: queda solo el número, que también se reporta al <a href="https://datosmexico.org/dpm">Protocolo DPM</a>. Tu dirección no se guarda.</p>
     <h2>Revisa tu dominio</h2>
     <p>No guardamos el dominio que revisas ni el resultado, salvo que pidas avisos para ese dominio. Para revisarlo consultamos el propio sitio, el DNS de Cloudflare, el registro de dominios y, si ese no responde, los de registradores comunes (RDAP), y el registro público de certificados (SSLMate). Como toda petición, queda unos días en los registros técnicos de Cloudflare.</p>
     <h2>Avisos por correo</h2>
@@ -35,6 +37,6 @@ const no = [
     <p>Cada fuente tiene su propia política.</p>
     <h2>Contacto</h2>
     <p><a href="mailto:contacto@networkalert.dev">contacto@networkalert.dev</a></p>
-    <p class="meta">Última actualización: 13 de noviembre de 2026. Cambios de ese día: se agregó el conteo anónimo de visitas, la revisión de dominios, la traducción de títulos y los avisos por correo.</p>
+    <p class="meta">Última actualización: 14 de diciembre de 2026. Cambio de ese día: se agregó el conteo de personas distintas por día. Antes, el 13 de noviembre de 2026: el conteo anónimo de visitas, la revisión de dominios, la traducción de títulos y los avisos por correo.</p>
   </div></div></section>
 </Base>
