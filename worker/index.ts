@@ -21,6 +21,7 @@
  *  POST /api/lista/vuelta           corre a mano una vuelta de avisos (Bearer NA_INGEST_KEY)
  *  POST /api/minuto                 corre a mano una pasada de la lectura por minuto (Bearer NA_INGEST_KEY)
  *  GET  /api/v1/dpm/comprobacion/<dato>   lo que el pulso del Protocolo DPM viene a comprobar (worker/dpm.ts)
+ *  GET  /api/v1/dpm/insignia.svg          la insignia del Protocolo DPM, tal como la sirve el pulso
  *  GET  /alerta/<slug>              página propia de una alerta, activa o archivada (worker/paginas.ts)
  *  GET  /archivo · /archivo/AAAA-MM archivo de alertas por mes
  *  GET  /sitemap-alertas.xml        sitemap de las páginas de alertas
@@ -142,6 +143,18 @@ function feedJson(s: Snapshot): Response {
   const items = s.alerts.filter((a) => ORDEN[a.severity] <= 1 && !a.stale).sort((a, b) => Date.parse(visto(b)) - Date.parse(visto(a))).slice(0, 60);
   return responde(JSON.stringify({ version: 'https://jsonfeed.org/version/1.1', title: 'Network Alert · alertas altas y críticas', home_page_url: SITIO, feed_url: `${SITIO}/feed.json`, language: 'es-MX',
     items: items.map((a) => ({ id: a.id, url: a.page ?? a.url, external_url: a.url, title: a.title_es ?? a.title, content_text: [a.summary_es ?? a.summary, a.action && `Qué hacer: ${a.action}`].filter(Boolean).join(' '), date_published: visto(a), tags: [a.category, a.severity, ...a.tags] })) }), 'application/feed+json; charset=utf-8', 'public, max-age=300');
+}
+
+// La insignia del Protocolo DPM la dibuja el pulso, no este sitio: aquí solo se trae y se entrega tal cual, sin tocar texto
+// ni color. Se sirve desde el propio dominio para que el navegador de quien visita no hable con otro sitio (la política de
+// contenido solo admite imágenes propias). Si el pulso no contesta no se inventa una: no hay insignia.
+const PULSO_PUBLICO = 'https://api.datosmexico.org/dpm/v1';
+async function insigniaDpm(): Promise<Response> {
+  try {
+    const r = await fetch(`${PULSO_PUBLICO}/insignia/networkalert.svg`, { cf: { cacheTtl: 60, cacheEverything: true } });
+    if (!r.ok) return fallo(502, 'El pulso no entregó la insignia.');
+    return new Response(r.body, { headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=60', ...BASE } });
+  } catch { return fallo(502, 'El pulso no respondió.'); }
 }
 
 function insignia(s: Snapshot | null): Response {
@@ -579,6 +592,7 @@ export default {
     if (ruta === '/api/v1/check') return revisa(request, env, ctx, url);
     const comprobar = /^\/api\/v1\/dpm\/comprobacion\/([a-z0-9-]{2,40})$/.exec(ruta);
     if (comprobar) { const d = datoDe(comprobar[1]); return d && env.DB ? json(await comprobacion(env.DB, d, Date.now()), 'no-store') : fallo(404, 'Dato desconocido.'); }
+    if (ruta === '/api/v1/dpm/insignia.svg') return insigniaDpm();
     if (ruta === '/api/v1/history') return historial(env);
 
     const snap = await leer(env);
